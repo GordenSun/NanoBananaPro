@@ -833,14 +833,15 @@
       <div class="inline-row">
         <label>模型</label>
         <select id="modelSelect">
-          <option value="nano-banana-pro" selected>Banana Pro(每次180积分)</option>
+          <option value="nano-banana-3">Banana 3(每次140积分，支持图层拆分)</option>
+          <option value="nano-banana-pro">Banana Pro(每次180积分)</option>
           <!-- <option value="nano-banana-pro-vt">Banana Pro备用(每次180积分)</option> --> 
           <option value="nano-banana-2.1">Banana 2.1(每次120积分)</option>
           <option value="gpt-image-2.5">GPT Image 2.5(每次60积分)</option>
           <option value="gpt-image-2-vip">4K GPT Image 2(每次260积分)</option>
           <option value="gpt-image-2.5-flare">4K GPT Image 2.5 Flare(每次260积分)</option>
           <option value="gpt-image-2.5-sunburst">4K GPT Image 2.5 Sunburst(每次280积分)</option>
-          <option value="gpt-image-2.6">GPT Image 2.6(每次60积分)</option>
+          <option value="gpt-image-2.6" selected>GPT Image 2.6(每次60积分)</option>
           <option value="gpt-image-2.6-flare">4K GPT Image 2.6 Flare(每次260积分)</option>
           <option value="gpt-image-2.6-sunburst">4K GPT Image 2.6 Sunburst(每次280积分)</option>
         </select>
@@ -976,6 +977,8 @@
         'gpt-image-2.6': { quality: 'auto', supportsTransparency: true, api: 'unified', formats: ['png', 'gif', 'svg'] }
       };
       const gptModelConfig = (model) => GPT_4K_MODELS[model] || GPT_1K_MODELS[model];
+      // 走 /v1/api/generate 的 nano-banana 模型：透明背景/图层拆分靠提示词，拆分时一次返回多张图
+      const NANO_UNIFIED_MODELS = { 'nano-banana-3': {} };
 
       // 独立缓存 Keys (grsai_pro)
       const STORE_KEY = 'grsai_pro:key';
@@ -1034,6 +1037,7 @@
       let currentLbUrl = ''; // 当前大图URL
       let currentImgIndex = -1; // 当前大图在所有图片中的索引
       let viewingFromHistory = false; // 标记是否从历史记录查看大图
+      let historyLbUrls = []; // 从历史记录查看时可切换的图片
 
       // ====== 初始化：加载缓存 ======
       ui.key.value = localStorage.getItem(STORE_KEY) || '';
@@ -1086,7 +1090,7 @@
         const model = ui.model.value;
         const isGptImage = Boolean(GPT_1K_MODELS[model]);
         const isGptImageVip = Boolean(GPT_4K_MODELS[model]);
-        const supportsTransparency = Boolean(gptModelConfig(model)?.supportsTransparency);
+        const supportsTransparency = Boolean(gptModelConfig(model)?.supportsTransparency || NANO_UNIFIED_MODELS[model]);
         ui.backgroundRow.style.display = supportsTransparency ? '' : 'none';
         ui.background.disabled = !supportsTransparency;
         const formats = gptModelConfig(model)?.formats || [];
@@ -1397,7 +1401,7 @@
             <div class="history-item-info">
               <div class="history-item-time">${time}</div>
               <div class="history-item-taskid">Task: ${item.taskId}</div>
-              <div class="history-item-status ${statusClass}">${statusText}</div>
+              <div class="history-item-status ${statusClass}">${statusText}${hasImages && item.imageUrls.length > 1 ? ` · 共${item.imageUrls.length}张` : ''}</div>
             </div>
             <div class="history-item-actions">
               ${canRefresh ? `<button class="history-btn" onclick="refreshHistoryItem('${item.taskId}')">刷新</button>` : ''}
@@ -1462,11 +1466,10 @@
           viewingFromHistory = true;
           // 先隐藏历史弹窗（不关闭，这样关闭大图时可以返回）
           ui.historyModal.style.visibility = 'hidden';
-          // 直接设置大图URL
-          currentLbUrl = item.imageUrls[0];
-          ui.lbImg.src = currentLbUrl;
+          historyLbUrls = item.imageUrls;
+          currentImgIndex = 0;
+          updateLightboxImage();
           ui.lb.classList.add('show');
-          ui.lbInfo.textContent = 'History Preview';
         }
       };
 
@@ -1603,8 +1606,9 @@
         const key = ui.key.value.trim();
         const model = ui.model.value;
         const modelConfig = gptModelConfig(model);
-        const useUnified = modelConfig?.api === 'unified';
-        const background = modelConfig?.supportsTransparency ? ui.background.value : '';
+        const isNanoUnified = Boolean(NANO_UNIFIED_MODELS[model]);
+        const useUnified = modelConfig?.api === 'unified' || isNanoUnified;
+        const background = modelConfig?.supportsTransparency || isNanoUnified ? ui.background.value : '';
         const outputFormat = modelConfig?.formats?.includes(ui.format.value) ? ui.format.value : '';
 
         if (!prompt) return msg('请输入一些描述...', true);
@@ -1648,7 +1652,15 @@
             }
           }
 
-          const payload = useUnified ? {
+          const payload = isNanoUnified ? {
+            model,
+            // 该模型没有 background 参数，只能靠提示词要求透明背景
+            prompt: background === 'transparent' && !prompt.includes('透明') ? `${prompt}，透明背景` : prompt,
+            images: refImages.slice(),
+            aspectRatio: ui.ratio.value,
+            imageSize: ui.size.value,
+            replyType: 'async'
+          } : useUnified ? {
             model,
             prompt,
             images: refImages.slice(),
@@ -1721,7 +1733,7 @@
             } else if (result.failed) {
               msg(`生成失败: ${result.reason}`, true);
             } else if (result.success && result.urls.length) {
-              msg('创作完成');
+              msg(result.urls.length > 1 ? `创作完成，共 ${result.urls.length} 张` : '创作完成');
               addGalleryGroup(result.urls, prompt);
             } else {
               throw new Error('未返回有效图片');
@@ -1894,6 +1906,7 @@
 
       // 获取当前页面所有图片元素（DOM顺序）
       function getAllImages() {
+        if (viewingFromHistory) return historyLbUrls.map(src => ({ src }));
         return Array.from(document.querySelectorAll('.panel-gallery .img-card img'));
       }
 
@@ -1915,7 +1928,7 @@
         const imgObj = imgs[currentImgIndex];
         currentLbUrl = imgObj.src;
         ui.lbImg.src = currentLbUrl;
-        ui.lbInfo.textContent = `Preview (${currentImgIndex + 1} / ${imgs.length})`;
+        ui.lbInfo.textContent = `${viewingFromHistory ? 'History Preview' : 'Preview'} (${currentImgIndex + 1} / ${imgs.length})`;
       }
 
       // 切换逻辑
