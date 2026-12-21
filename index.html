@@ -1477,7 +1477,7 @@
       function unifiedTaskResult(task, prompt = '') {
         if (!task || typeof task.id !== 'string') return null;
         if (task.status === 'succeeded') {
-          const urls = (task.results || []).map(r => r.url).filter(Boolean);
+          const urls = (task.results || []).map(r => fixR2Url(r.url)).filter(Boolean);
           addHistoryItem(task.id, urls.length ? 'completed' : 'rejected', urls, prompt, 'unified');
           return { success: true, urls, rejected: !urls.length };
         }
@@ -1708,10 +1708,8 @@
             headers: {
               'Content-Type': 'application/json',
               'Authorization': 'Bearer ' + key,
-              ...(!useUnified ? {
-                'oss-id': '692b1ce0469719c8c4c5af05',
-                'oss-path': 'bananaproimage'
-              } : {})
+              'oss-id': '692b1ce0469719c8c4c5af05',
+              'oss-path': 'bananaproimage'
             },
             body: JSON.stringify(payload)
           });
